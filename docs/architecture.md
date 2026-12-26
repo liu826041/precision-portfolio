@@ -1,63 +1,38 @@
 # 技术架构与功能规划
 
-面向 Java 开发岗位的招聘方。作品集承担快速了解项目经历的任务，表达式工作台提供可立即试用的工程样例。面试演示可以从键盘输入、看步骤、Java 核算三个动作展开。
+精度实验室把个人作品集和可试用的表达式工具放在一个页面。目录沿用 `frontend/` 管 Vue、`src/` 管 Java、`docs/` 管接口与规划的结构。
 
-## 结构
+## 计算链路
 
-沿用研迹的目录习惯，把前端放在 `frontend/`、Java 放在 `src/`、工程资料放在 `docs/`、操作脚本放在 `scripts/`。两套引擎共用 `contracts/` 的测试数据。
+1. TypeScript 本地引擎即时预览有效表达式。配置 Java 后，输入稳定 250 毫秒才发出请求。修改表达式、精度或引擎时，取消旧请求。
+2. Nginx 转发到 Spring Boot，并约束请求体与突发速率。Java 用独立的递归下降解析器和 BigDecimal 计算。结果包含操作符、操作数、中间值、精度和求值耗时。
+3. Java 响应到达后成为页面结果。浏览器同时比较结果和每一步。Java 超时、限流或服务不可达时保留浏览器结果，并允许重试。
+4. 历史记录保存在本机。分享链接携带显式选定的表达式和结果格式。主页和计算 API 不接收登录凭据或比赛文件。
 
-```mermaid
-flowchart LR
-    A[用户输入] --> B[Vue 3 工作台]
-    B --> C[TypeScript 递归下降解析]
-    C --> D[decimal.js 求值与步骤]
-    D --> B
-    B --> E[本地历史]
-    B -->|点击 Java 核算| F[Spring Boot API]
-    F --> G[Java 递归下降解析]
-    G --> H[BigDecimal 求值与步骤]
-    H --> F
-    F --> B
-```
+## 精度约定
 
-| 层 | 实现 | 取舍 |
-| --- | --- | --- |
-| 页面 | Vue 3.5.48、TypeScript 6.0.3、Vite 8.4.6 | 保留模板类型检查和浏览器即时反馈。实测 TypeScript 7.1.2 与 vue-tsc 3.4.5 的编译入口不兼容。 |
-| 服务 | JDK 25、Spring Boot 4.2.1、Actuator | 只提供计算与健康检查接口，方便运行、演示和复现。 |
-| 算法 | 双端递归下降、显式运算符、十进制字符串结果 | 明确结合性和舍入时机，比较结果及计算步骤。 |
-| 状态 | 浏览器本地历史、查询参数保存分享算式 | 首版的历史只需要在一台设备上复用。 |
-| 发布 | GitHub Actions、Pages、全栈 Docker 镜像 | 主页能独立运行。Java 核算通过同源服务启用。 |
+数字和中间二元运算采用 34 位有效数字与 HALF_EVEN。整数幂先按绝对指数求精确的幂，再对正幂结果或负幂的倒数舍入。结果小数位只改变最终输出格式，`round` 函数则是算式内的明确舍入步骤。数值字符串避免把十进制结果交给 JSON 客户端的二进制浮点数。
 
-精度定义为 34 位有效数字，使用 HALF_EVEN。每个数字和每次二元运算按此规则舍入。整数幂先求正幂再舍入，负整数幂取倒数后再舍入。取余采用向零截断商，因此余数的符号跟随被除数。API 用字符串表达十进制结果，避免 JSON 客户端自动还原成二进制浮点数。
-
-运算规则可从下列例子复现。
-
-| 表达式 | 结果 | 行为 |
+| 算式 | 预期 | 关注点 |
 | --- | --- | --- |
 | `0.1 + 0.2` | `0.3` | 十进制加法 |
 | `-2^2` | `-4` | 幂优先于一元负号 |
 | `2^3^2` | `512` | 幂从右侧结合 |
-| `2^-3` | `0.125` | 负整数指数 |
-| `1/3` | `0.3333333333333333333333333333333333` | 34 位有效数字 |
-| `1/0` | `DIVIDE_BY_ZERO` | 提供运算符位置 |
+| `sqrt(2)` | `1.414213562373095048801688724209698` | 非有理数的有限精度 |
+| `2.5` 固定 0 位 | HALF_EVEN 得到 `2`，HALF_UP 得到 `3` | 结果舍入 |
+| `sqrt(-1)` | `FUNCTION_DOMAIN` | 函数定义域和可定位错误 |
+
+## 工程验证
+
+[共享用例](../contracts/calculation-cases.json) 覆盖正常结果、逐步操作、错误类型和位置。HTTP 冒烟验证覆盖页面、API、CORS、请求追踪、健康检查及网关限流。公开 README 的工作流徽标指向真实执行结果。Java 的单次耗时来自单调时钟，压测分位数需要记录实际环境与样本。
 
 ## 开源参考
 
-- [Once UI Magic Portfolio](https://github.com/once-ui-system/magic-portfolio) 用项目案例组织内容。本项目把计算器放进首屏，可以在阅读项目经历前操作。
-- [Microsoft Calculator](https://github.com/microsoft/calculator) 有标准计算、键盘使用和历史。本项目增加了逐步求值、可分享的算式和 Java 核算。
-- [math.js](https://github.com/josdejong/mathjs) 把表达式解析和数值类型作为独立能力。本项目控制算式语法范围，用相同契约检验两种独立实现。
-- [Vue Releases](https://github.com/vuejs/core/releases)、[Vite Releases](https://github.com/vitejs/vite/releases)、[Spring Boot Releases](https://github.com/spring-projects/spring-boot/releases) 提供版本依据。部署流程参考 [Vite 的静态发布文档](https://vite.dev/guide/static-deploy.html)。
+- [Once UI Magic Portfolio](https://github.com/once-ui-system/magic-portfolio) 把项目经历组织成可读的案例。
+- [Microsoft Calculator](https://github.com/microsoft/calculator) 提供键盘与历史等计算交互参考。
+- [math.js](https://github.com/josdejong/mathjs) 提供表达式解析和独立数值类型的参考。
+- 发布与服务行为参考 [GitHub Pages](https://docs.github.com/en/pages) 和 [Nginx 限流模块](https://nginx.org/en/docs/http/ngx_http_limit_req_module.html) 的文档。
 
 ## 后续迭代
 
-1. 完善公开的项目案例。每个案例补上本人负责的部分、一个具体技术决定、一项可复验的结果和对应证据。
-2. 部署 Java 到有 HTTPS 的同源站点。运行固定数据集和固定并发的测量，记录设备、版本、样本量、p50、p95 与失败率。如果有多实例的限流需求，再引入 Redis。
-3. 需要跨设备保存时，再做用户登录、云端历史和内容后台。基于实际需求再决定 MySQL、身份认证和数据看板。
-
-## 简历表达
-
-实践和复现后，可以按本人负责的范围改写这段描述。
-
-> 实现基于 TypeScript 与 Java BigDecimal 的双端十进制计算工作台。为运算符优先级、结合性、舍入与错误位置定义共享测试用例，并从页面演示结果与求值步骤的逐项核对。通过 GitHub Actions 构建和发布作品集。
-
-压测数据应从实际部署测量取得。
+优先接入有 HTTPS 的公网 Java 服务，并用外部浏览器记录真实请求链路。在存在跨设备历史需求后，再引入身份认证与持久化。共享限流和流量看板适合在部署多实例后用 Redis 实现。对数与三角函数需要先明确角度单位、定义域和精度契约，再补充双端用例。

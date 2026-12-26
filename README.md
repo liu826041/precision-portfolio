@@ -1,63 +1,89 @@
 # 精度实验室 · 软件工程作品集
 
-[打开在线作品集](https://liu826041.github.io/precision-portfolio/)
+[在线试用](https://liu826041.github.io/precision-portfolio/) · [接口文档](docs/api.md) · [架构与取舍](docs/architecture.md)
 
-在表达式工作台输入 `(0.1 + 0.2) × 10`。页面会给出结果 `3`，同时展示 `0.1 + 0.2 = 0.3` 和 `0.3 × 10 = 3`。启动 Java 服务后，点击「Java 核算」可用独立实现核对结果和步骤。
+[![验证和发布状态](https://github.com/liu826041/precision-portfolio/actions/workflows/verify.yml/badge.svg)](https://github.com/liu826041/precision-portfolio/actions/workflows/verify.yml)
 
-## 功能
+输入 `sqrt(2) + pct(25)` 可以看到每个函数和运算符的求值结果。全栈版默认使用 Java 计算，页面显示与浏览器引擎的核对结果和每次 Java 求值耗时。Java 请求失败时，浏览器继续计算，并提供重试入口。
 
-- 主页介绍软件工程背景和项目经历。公开姓名、邮箱、简历和项目链接在 [profile.ts](frontend/src/content/profile.ts) 集中配置。
-- 工作台支持键盘、按钮、括号、一元正负号、整数幂与取余，提供即时结果、求值步骤及错误位置。
-- 点「计算」或按 Enter 保存历史。历史只存在当前浏览器，最多保留 12 条。分享链接携带本次算式。
-- 浏览器使用 decimal.js，服务端使用 Java BigDecimal。按 34 位有效数字和 HALF_EVEN 策略舍入。
-- GitHub Pages 运行浏览器版。全栈版在同一个源上提供页面与 Java API。两种方式使用同一套前端代码。
+```mermaid
+flowchart LR
+    U[浏览器] --> P[Vue / TypeScript 页面]
+    P -->|配置了 Java 入口| N[Nginx 反向代理与限流]
+    N --> A[Spring Boot API]
+    A --> J[Java 解析器 / BigDecimal]
+    P -->|本地计算或故障降级| D[TypeScript 解析器 / decimal.js]
+    J --> R[结果、操作数、求值步骤与耗时]
+    D --> R
+    P --> H[本地历史和可分享算式]
+```
 
-## 本地运行
+## 当前部署
 
-需要 Node.js 24、JDK 25 和 Maven。Windows 可直接运行 `mvn.cmd` 和 `npm.cmd`。
+| 环境 | 计算方式 |
+| --- | --- |
+| GitHub Pages 公开演示 | 浏览器引擎 |
+| Docker Compose 全栈 | Java 优先，超时或不可用时切到浏览器 |
+| 配置 Java HTTPS 地址的 Pages | Java 优先，连接故障时切到浏览器 |
 
-终端一，在仓库根目录启动 Java 服务。
+## 全栈运行
+
+在仓库根目录执行，打开 `http://127.0.0.1:8080`。
+
+```sh
+docker compose up --build -d
+```
+
+Nginx 代理页面和 `/api/calc/evaluate`。默认只绑定本机，Java 容器的端口由 Nginx 在容器网络内访问。
+
+```sh
+curl http://127.0.0.1:8080/api/calc/evaluate \
+  -H 'Content-Type: application/json' \
+  -d '{"expression":"sqrt(4)+pct(25)","format":{"scale":1,"rounding":"HALF_UP"}}'
+```
+
+响应结果为 `"2.3"`，并附带每步操作数、34 位计算精度和实际服务端求值耗时。OpenAPI 文件位于 `/api/openapi.yaml`。健康检查位于 `/actuator/health`。
+
+## 本地开发与测试
+
+打开两个终端，均在仓库根目录运行。使用 JDK 25、Maven 和 Node.js 24。
 
 ```sh
 mvn spring-boot:run
 ```
-
-终端二，在仓库根目录启动开发版。
 
 ```sh
 npm --prefix frontend ci
 npm --prefix frontend run dev
 ```
 
-打开终端给出的地址。Vite 把 `/api` 请求代理到 `127.0.0.1:8080`。Java 服务的健康检查是 `GET /actuator/health`。
-
-## 测试与部署
+Vite 开发服务代理 `/api` 到本机的 Spring Boot。Windows 可用 `mvn.cmd` 与 `npm.cmd`。
 
 ```sh
-npm --prefix frontend ci
 npm --prefix frontend test
 npm --prefix frontend run build
 mvn -B verify
 ```
 
-共享用例放在 [contracts/calculation-cases.json](contracts/calculation-cases.json)，覆盖运算优先级、舍入、异常输入和错误位置。GitHub Actions 同时检查两套引擎，并给主分支发布静态站点。
+浏览器和 Java 均使用 [共享契约](contracts/calculation-cases.json) 测试表达式。GitHub Actions 同时运行 TypeScript、JUnit、打包后 API 测试，以及 Nginx 容器的静态文件、健康检查、跨域和限流测试。公开站点只在验证通过后部署。
 
-全栈容器构建并启动后，打开 `http://localhost:8080`。
+## 将 Pages 接到线上 Java
 
-```sh
-docker build -t precision-portfolio .
-docker run --rm -p 127.0.0.1:8080:8080 precision-portfolio
-```
+1. 将 Compose 服务部署到自己的服务器或容器平台，通过 HTTPS 网关转发到 Nginx。可通过 `PORTFOLIO_BIND` 与 `PORTFOLIO_PORT` 控制绑定地址和端口。
+2. 如果 Java 和页面位于不同的 origin，设置 `CALC_ALLOWED_ORIGINS=https://liu826041.github.io`。也可以用逗号分隔多个完整 origin。
+3. 将 GitHub 仓库变量 `PUBLIC_CALC_API_ORIGIN` 指向 Java 服务的 HTTPS origin，不包含 `/api` 路径。重新运行验证发布工作流后，确认页面默认显示「Java 引擎」并可查看请求编号。
+4. 若前面还有反代或负载均衡器，在 Nginx 中按实际网络配置可信代理的真实客户端地址，否则网关会按前置代理共享限额。限流的当前规则是每个客户端地址每秒 10 次，允许 15 次突发。
 
 ## 目录
 
 ```text
-frontend/     Vue 组件、TypeScript 表达式引擎和主页内容
-src/          Spring Boot API、BigDecimal 表达式引擎和 Java 测试
-contracts/    双端共享的计算契约
-docs/         架构、API、开源参考和后续规划
+frontend/     Vue、TypeScript 解析器和个人主页
+src/          Spring Boot 计算接口、Java 解析器和 JUnit 测试
+contracts/    双端共享的表达式契约
+deploy/       Nginx 网关配置
+docs/         架构、接口、公开部署方式
 scripts/      全栈 HTTP 冒烟验证
-.github/      自动验证和 Pages 工作流
+.github/      GitHub Actions 验证和 Pages 发布
 ```
 
-[技术架构与功能规划](docs/architecture.md) · [接口说明](docs/api.md)
+公开姓名、简历、联系方式可在 [个人资料配置](frontend/src/content/profile.ts) 中填写。项目经历使用适合公开的文字简介。
