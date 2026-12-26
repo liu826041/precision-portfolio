@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { ArrowRight, Check, ChevronDown, Clipboard, Delete, FlaskConical, History, Link2, ListTree, Server } from '@lucide/vue'
-import { evaluate, ExpressionError, type Evaluation } from './engine'
+import { computed, nextTick, ref, watch } from 'vue'
+import { ArrowRight, Check, ChevronDown, Clipboard, Delete, FlaskConical, History, Link2, ListTree, RotateCw } from '@lucide/vue'
+import { evaluate, ExpressionError, type Evaluation, type ResultFormat, type Rounding } from './engine'
+import { calculateInJava, javaAvailable, type JavaEvaluation } from './java-api'
 
 const defaults = '(0.1 + 0.2) × 10'
 const examples = [
   { label: '小数精度', expression: defaults },
   { label: '无限小数', expression: '1 ÷ 3' },
-  { label: '运算优先级', expression: '−2^2 + 3 × 5' },
+  { label: '科学函数', expression: 'sqrt(2) + pct(25)' },
 ]
 const keys = [
   { text: 'C', label: '清除', kind: 'clear' }, { text: '(', label: '左括号', kind: 'operator' },
@@ -27,70 +28,174 @@ const errors: Record<string, string> = {
   DIVIDE_BY_ZERO: '除数不能为零。',
   POWER_LIMIT: '指数必须是 −32 到 32 之间的整数。',
   RESULT_LIMIT: '结果的数量级超出了支持范围。',
+  DEPTH_LIMIT: '括号最多嵌套 32 层。',
+  EXPECTED_PAREN: '请在函数名后输入左括号。',
+  FUNCTION_ARITY: '函数参数数量有误，请检查逗号和括号。',
+  FUNCTION_DOMAIN: '平方根的参数必须大于或等于零。',
+  SCALE_LIMIT: '小数位数必须是 0 到 34 之间的整数。',
 }
 
-type HistoryItem = { expression: string; result: string }
+type HistoryItem = { expression: string; result: string; format?: ResultFormat }
+type EngineMode = 'java' | 'browser'
+type EngineState = 'browser' | 'pending' | 'java' | 'fallback' | 'java-error'
 const storageKey = 'precision-portfolio-history-v1'
+
+function parseScale(value: unknown): number | undefined {
+  if (typeof value !== 'string' || !/^(?:0|[1-9][0-9]?)$/.test(value)) return undefined
+  const scale = Number(value)
+  return scale <= 34 ? scale : undefined
+}
+
 function readHistory(): HistoryItem[] {
   try {
     const stored: unknown = JSON.parse(localStorage.getItem(storageKey) ?? '[]')
-    return Array.isArray(stored) ? stored.filter(item =>
-      item && typeof item.expression === 'string' && item.expression.length <= 256 &&
-      typeof item.result === 'string' && item.result.length <= 240,
-    ).slice(0, 12) : []
+    if (!Array.isArray(stored)) return []
+    return stored.flatMap((item): HistoryItem[] => {
+      if (!item || typeof item.expression !== 'string' || item.expression.length > 256 ||
+          typeof item.result !== 'string' || item.result.length > 240) return []
+      const scale = parseScale(String(item.format?.scale))
+      const rounding = item.format?.rounding === 'HALF_UP' ? 'HALF_UP' : 'HALF_EVEN'
+      return [{ expression: item.expression, result: item.result, format: scale === undefined ? undefined : { scale, rounding } }]
+    }).slice(0, 12)
   } catch {
     return []
   }
 }
 
-const shared = new URLSearchParams(window.location.search).get('expr')
+const query = new URLSearchParams(window.location.search)
+const shared = query.get('expr')
 const expression = ref((shared ?? defaults).slice(0, 256))
 const history = ref(readHistory())
 const input = ref<HTMLInputElement | null>(null)
 const tab = ref<'steps' | 'history'>('steps')
 const submitted = ref(shared !== null)
 const notice = ref('')
-const verification = ref('')
-const verifying = ref(false)
-const hasBackend = import.meta.env.VITE_JAVA_MODE !== 'disabled'
-let request: AbortController | undefined
+const scale = ref(parseScale(query.get('scale'))?.toString() ?? '')
+const rounding = ref<Rounding>(query.get('rounding') === 'HALF_UP' ? 'HALF_UP' : 'HALF_EVEN')
+const format = computed<ResultFormat | undefined>(() => {
+  const parsed = parseScale(scale.value)
+  return parsed === undefined ? undefined : { scale: parsed, rounding: rounding.value }
+})
+const mode = ref<EngineMode>(javaAvailable ? 'java' : 'browser')
+const engineState = ref<EngineState>('browser')
+const remote = ref<JavaEvaluation>()
+const remoteError = ref<ExpressionError>()
+const retry = ref(0)
+let saveOnCompletion = false
 
 const preview = computed<{ value?: Evaluation; error?: ExpressionError }>(() => {
   if (!expression.value.trim()) return {}
-  try { return { value: evaluate(expression.value) } }
+  try { return { value: evaluate(expression.value, format.value) } }
   catch (error) {
     if (error instanceof ExpressionError) return { error }
     throw error
   }
 })
-const result = computed(() => preview.value.value)
+const result = computed(() => remoteError.value ? undefined : remote.value ?? preview.value.value)
 const errorMessage = computed(() => {
   if (!submitted.value) return ''
-  const error = preview.value.error
+  const error = remoteError.value ?? preview.value.error
   if (!error) return result.value ? '' : '输入算式后再计算。'
-  return '第 ' + (error.position + 1) + ' 个字符附近。' + errors[error.code]
+  return '第 ' + (error.position + 1) + ' 个字符附近。' + (errors[error.code] ?? 'Java 引擎拒绝了这个算式。')
+})
+const engineLabel: Record<EngineState, string> = {
+  browser: '浏览器引擎',
+  pending: 'Java 计算中',
+  java: 'Java 引擎',
+  fallback: '浏览器引擎 · 已降级',
+  'java-error': 'Java 返回表达式错误',
+}
+const agreement = computed(() => {
+  const local = preview.value.value
+  const server = remote.value
+  if (!local || !server) return ''
+  const same = server.result === local.result && server.steps.length === local.steps.length &&
+    server.steps.every((step, index) => {
+      const expected = local.steps[index]
+      return step.operation === expected.operation && step.result === expected.result &&
+        step.operator === expected.operator && step.operands.length === expected.operands.length &&
+        step.operands.every((operand, position) => operand === expected.operands[position])
+    })
+  return same ? '与浏览器核对一致' : '两套引擎存在差异'
 })
 
-watch(expression, () => {
+watch([expression, format], () => {
   submitted.value = false
   notice.value = ''
-  verification.value = ''
-  request?.abort()
+  saveOnCompletion = false
 })
+
+watch([expression, format, mode, retry], ([next, output, engine], _old, onCleanup) => {
+  remote.value = undefined
+  remoteError.value = undefined
+  engineState.value = 'browser'
+  // Use the local parser to detect incomplete drafts before making network requests.
+  if (engine !== 'java' || !preview.value.value) {
+    if (saveOnCompletion) {
+      saveOnCompletion = false
+      saveResult()
+    }
+    return
+  }
+
+  const controller = new AbortController()
+  engineState.value = 'pending'
+  const timer = setTimeout(async () => {
+    try {
+      const calculated = await calculateInJava(next, output, controller.signal)
+      if (controller.signal.aborted) return
+      remote.value = calculated
+      engineState.value = 'java'
+    } catch (error) {
+      if (controller.signal.aborted) return
+      if (error instanceof ExpressionError) {
+        remoteError.value = error
+        engineState.value = 'java-error'
+        submitted.value = true
+      } else {
+        engineState.value = 'fallback'
+      }
+    }
+    if (saveOnCompletion) {
+      saveOnCompletion = false
+      saveResult()
+    }
+  }, 250)
+  onCleanup(() => {
+    clearTimeout(timer)
+    controller.abort()
+  })
+}, { immediate: true })
 
 watch(history, (items) => {
   try { localStorage.setItem(storageKey, JSON.stringify(items)) }
   catch { /* The current session still keeps its history. */ }
 })
-onBeforeUnmount(() => request?.abort())
+
+function sameFormat(left: ResultFormat | undefined, right: ResultFormat | undefined) {
+  return left?.scale === right?.scale && left?.rounding === right?.rounding
+}
+
+function saveResult() {
+  if (!result.value) return
+  const entry = { expression: expression.value, result: result.value.result, format: format.value }
+  history.value = [entry, ...history.value.filter(item =>
+    item.expression !== entry.expression || !sameFormat(item.format, entry.format),
+  )].slice(0, 12)
+  notice.value = '计算已保存到本地历史。'
+}
 
 function submit() {
   submitted.value = true
   tab.value = 'steps'
-  if (!result.value) return
-  const entry = { expression: expression.value, result: result.value.result }
-  history.value = [entry, ...history.value.filter(item => item.expression !== entry.expression)].slice(0, 12)
-  notice.value = '计算已保存到本地历史。'
+  if (engineState.value === 'pending') saveOnCompletion = true
+  else saveResult()
+}
+
+async function restore(item: HistoryItem) {
+  scale.value = item.format?.scale.toString() ?? ''
+  rounding.value = item.format?.rounding ?? 'HALF_EVEN'
+  await load(item.expression)
 }
 
 async function load(value: string) {
@@ -118,48 +223,27 @@ async function press(key: string) {
   input.value?.setSelectionRange(caret, caret)
 }
 
-async function copy(kind: 'result' | 'link') {
+async function copy(kind: 'result' | 'link' | 'steps') {
   if (!result.value) return
   const url = new URL(window.location.href)
   url.searchParams.set('expr', expression.value)
+  url.searchParams.delete('scale')
+  url.searchParams.delete('rounding')
+  if (format.value) {
+    url.searchParams.set('scale', String(format.value.scale))
+    url.searchParams.set('rounding', format.value.rounding)
+  }
   url.hash = 'calculator'
+  const value = {
+    link: url.href,
+    result: result.value.result,
+    steps: result.value.steps.map(step => step.operation + ' = ' + step.result).join('\n'),
+  }[kind]
   try {
-    await navigator.clipboard.writeText(kind === 'link' ? url.href : result.value.result)
-    notice.value = kind === 'link' ? '算式链接已复制。' : '结果已复制。'
+    await navigator.clipboard.writeText(value)
+    notice.value = { link: '算式链接已复制。', result: '结果已复制。', steps: '求值步骤已复制。' }[kind]
   } catch {
     notice.value = '当前浏览器无法访问剪贴板。'
-  }
-}
-
-async function verify() {
-  const local = result.value
-  if (!local || verifying.value || !hasBackend) return
-  const controller = new AbortController()
-  request = controller
-  verifying.value = true
-  verification.value = ''
-  try {
-    const response = await fetch('/api/calc/evaluate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ expression: expression.value }),
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(4000)]),
-    })
-    if (!response.ok) throw new Error('API returned ' + response.status)
-    const remote = await response.json() as Evaluation
-    if (controller.signal.aborted) return
-    const matches = remote.result === local.result && Array.isArray(remote.steps) &&
-      remote.steps.length === local.steps.length && remote.steps.every((step, index) =>
-        step.operation === local.steps[index].operation && step.result === local.steps[index].result,
-      )
-    verification.value = matches ? 'Java 核算通过，结果与求值步骤一致。' : '两套引擎的结果或步骤存在差异。'
-  } catch {
-    if (!controller.signal.aborted) verification.value = 'Java 服务暂时不可用，浏览器仍可计算。'
-  } finally {
-    if (request === controller) {
-      verifying.value = false
-      request = undefined
-    }
   }
 }
 </script>
@@ -172,7 +256,7 @@ async function verify() {
         <h2 id="calculator-title">表达式工作台</h2>
         <p>高精度十进制计算</p>
       </div>
-      <span class="browser-status"><span></span>浏览器计算</span>
+      <span class="browser-status" :data-state="engineState" role="status"><span></span>{{ engineLabel[engineState] }}</span>
     </header>
 
     <form class="calc-main" @submit.prevent="submit" @keydown.esc.prevent="load('')">
@@ -193,6 +277,19 @@ async function verify() {
         <p v-if="errorMessage" class="error-message" role="alert">{{ errorMessage }}</p>
       </div>
 
+      <div v-if="javaAvailable" class="engine-options">
+        <label class="engine-select">计算引擎
+          <select v-model="mode">
+            <option value="java">优先 Java</option>
+            <option value="browser">只用浏览器</option>
+          </select>
+        </label>
+        <span v-if="engineState === 'pending'" class="engine-note">显示浏览器预览</span>
+        <button v-if="engineState === 'fallback'" type="button" class="retry-button" @click="retry++">
+          <RotateCw :size="14" aria-hidden="true" /> 重试 Java
+        </button>
+      </div>
+      <p v-if="engineState === 'fallback'" class="engine-note fallback-note" role="status">Java 暂时不可用，当前结果由浏览器计算。</p>
       <div class="sample-row">
         <button v-for="example in examples" :key="example.expression" type="button" :aria-pressed="expression === example.expression"
           @click="load(example.expression)">{{ example.label }}</button>
@@ -206,6 +303,29 @@ async function verify() {
           <template v-else>{{ key.text }}</template>
         </button>
       </div>
+      <details class="advanced">
+        <summary><ChevronDown :size="14" aria-hidden="true" /> 函数与结果精度</summary>
+        <div class="function-tools" aria-label="插入函数或常量">
+          <button v-for="name in ['sqrt', 'abs', 'pct', 'round', 'min', 'max', 'pi', 'e']"
+            :key="name" type="button" @click="press(name === 'pi' || name === 'e' ? name : name + '(')">{{ name }}</button>
+          <button type="button" aria-label="插入参数分隔符" @click="press(',')">,</button>
+        </div>
+        <div class="format-tools">
+          <label>结果小数位
+            <select v-model="scale" aria-label="结果小数位">
+              <option value="">自动</option>
+              <option v-for="places in 35" :key="places" :value="String(places - 1)">{{ places - 1 }}</option>
+            </select>
+          </label>
+          <label>结果舍入
+            <select v-model="rounding" aria-label="结果舍入" :disabled="scale === ''">
+              <option value="HALF_EVEN">舍入到偶数</option>
+              <option value="HALF_UP">四舍五入</option>
+            </select>
+          </label>
+        </div>
+        <p class="engine-note">中间运算固定为 34 位有效数字。pct(25) 得到 0.25，% 用于取余。</p>
+      </details>
       <p id="calculator-hint" class="keyboard-hint">Enter 计算 · Esc 清空 · % 取余</p>
     </form>
 
@@ -215,13 +335,13 @@ async function verify() {
           <button type="button" :aria-pressed="tab === 'steps'" @click="tab = 'steps'"><ListTree :size="16" aria-hidden="true" /> 求值步骤</button>
           <button type="button" :aria-pressed="tab === 'history'" @click="tab = 'history'"><History :size="16" aria-hidden="true" /> 历史<span v-if="history.length"> {{ history.length }}</span></button>
         </div>
-        <button v-if="hasBackend" type="button" class="verify" :disabled="!result || verifying" @click="verify">
-          <Server :size="15" aria-hidden="true" /> {{ verifying ? '核算中' : 'Java 核算' }}
+        <button v-if="tab === 'steps' && result?.steps.length" type="button" class="verify" @click="copy('steps')">
+          <Clipboard :size="14" aria-hidden="true" /> 复制步骤
         </button>
       </div>
 
       <ol v-if="tab === 'steps' && result?.steps.length" class="steps">
-        <li v-for="(step, index) in result.steps" :key="index">
+        <li v-for="(step, index) in result.steps" :key="index" :data-operator="step.operator">
           <span class="step-number">{{ index + 1 }}</span><span>{{ step.operation }}</span><strong>= {{ step.result }}</strong>
         </li>
       </ol>
@@ -229,18 +349,23 @@ async function verify() {
       <div v-else class="history-panel">
         <p v-if="!history.length" class="empty-state">按 Enter 或点击计算后，结果会保存在这里。</p>
         <template v-else>
-          <button v-for="item in history" :key="item.expression" type="button" class="history-item" @click="load(item.expression)">
+          <button v-for="(item, index) in history" :key="index" type="button" class="history-item" @click="restore(item)">
             <span>{{ item.expression }}</span><strong>{{ item.result }}</strong>
           </button>
           <button type="button" class="clear-history" @click="history = []; notice = '历史已清空。'">清空历史</button>
         </template>
       </div>
-      <p v-if="verification" class="verification" role="status">{{ verification }}</p>
-      <p v-if="notice" class="notice" role="status"><Check :size="14" aria-hidden="true" />{{ notice }}</p>
-      <details v-if="!hasBackend" class="static-note">
-        <summary><ChevronDown :size="14" aria-hidden="true" /> Java 服务使用方式</summary>
-        <p>此页面在浏览器中计算。仓库 README 提供 Java 核算服务的启动命令。</p>
+      <details v-if="remote" class="static-note request-details">
+        <summary><ChevronDown :size="14" aria-hidden="true" /> {{ agreement || 'Java 计算详情' }}</summary>
+        <dl>
+          <div><dt>服务端求值</dt><dd>{{ (remote.elapsedMicros / 1000).toFixed(3) }} ms</dd></div>
+          <div v-if="remote.traceId"><dt>请求编号</dt><dd>{{ remote.traceId }}</dd></div>
+        </dl>
       </details>
+      <p v-if="notice" class="notice" role="status"><Check :size="14" aria-hidden="true" />{{ notice }}</p>
+      <p v-if="!javaAvailable" class="engine-note">
+        此站点使用浏览器引擎。<a href="https://github.com/liu826041/precision-portfolio#全栈运行">查看 Java 全栈运行方式</a>
+      </p>
     </div>
   </section>
 </template>

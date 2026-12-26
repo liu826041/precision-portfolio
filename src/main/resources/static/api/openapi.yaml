@@ -1,0 +1,118 @@
+openapi: 3.1.0
+info:
+  title: 精度实验室 Java API
+  version: 1.1.0
+paths:
+  /api/calc/evaluate:
+    post:
+      operationId: evaluateExpression
+      summary: 求值并返回十进制结果与逐步计算记录
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expression]
+              properties:
+                expression:
+                  type: string
+                  maxLength: 256
+                  example: "(0.1 + 0.2) × 10"
+                format:
+                  $ref: '#/components/schemas/Format'
+      responses:
+        '200':
+          description: 计算成功
+          headers:
+            X-Trace-Id:
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Calculation'
+        '400':
+          description: 请求或结果格式无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: 请求体超过 4096 字节
+        '422':
+          description: 算式无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          description: Nginx 网关限流
+  /actuator/health:
+    get:
+      operationId: health
+      summary: 查询 Java 服务健康状态
+      responses:
+        '200':
+          description: 服务可用
+        '503':
+          description: 服务不可用
+components:
+  schemas:
+    Format:
+      type: [object, 'null']
+      required: [scale, rounding]
+      properties:
+        scale:
+          type: integer
+          minimum: 0
+          maximum: 34
+        rounding:
+          type: string
+          enum: [HALF_EVEN, HALF_UP]
+    Calculation:
+      type: object
+      required: [result, steps, precision, elapsedMicros]
+      properties:
+        result:
+          type: string
+        elapsedMicros:
+          type: integer
+          minimum: 0
+          description: 服务端表达式解析与求值耗时（微秒）
+        precision:
+          type: object
+          required: [significantDigits, arithmeticRounding, outputFormat]
+          properties:
+            significantDigits:
+              const: 34
+            arithmeticRounding:
+              const: HALF_EVEN
+            outputFormat:
+              $ref: '#/components/schemas/Format'
+        steps:
+          type: array
+          items:
+            type: object
+            required: [operation, result, operator, operands]
+            properties:
+              operation:
+                type: string
+              result:
+                type: string
+              operator:
+                type: string
+              operands:
+                type: array
+                items:
+                  type: string
+    Problem:
+      type: object
+      required: [code, position]
+      properties:
+        code:
+          type: string
+        position:
+          type: [integer, 'null']
+          description: 从零开始的 UTF-16 位置

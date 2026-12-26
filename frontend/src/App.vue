@@ -1,7 +1,34 @@
 <script setup lang="ts">
-import { ArrowDown, ArrowUpRight, Braces, GitFork, GraduationCap, Layers3 } from '@lucide/vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { ArrowDown, ArrowUpRight, Braces, GitFork, GraduationCap, Layers3, Moon, Sun } from '@lucide/vue'
 import { profile, projects } from './content/profile'
 import Calculator from './features/calculator/Calculator.vue'
+
+const preference = matchMedia('(prefers-color-scheme: dark)')
+const systemDark = ref(preference.matches)
+const syncPreference = (event: MediaQueryListEvent) => { systemDark.value = event.matches }
+preference.addEventListener('change', syncPreference)
+onBeforeUnmount(() => preference.removeEventListener('change', syncPreference))
+
+function savedTheme() {
+  try {
+    const saved = localStorage.getItem('precision-portfolio-theme')
+    if (saved === 'dark' || saved === 'light') return saved
+  } catch { /* The current session can still change themes. */ }
+  return null
+}
+const override = ref(savedTheme())
+const dark = computed(() => override.value ? override.value === 'dark' : systemDark.value)
+watch(dark, enabled => {
+  document.documentElement.dataset.theme = enabled ? 'dark' : 'light'
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', enabled ? '#101425' : '#f6f7fb')
+}, { immediate: true })
+
+function toggleTheme() {
+  override.value = dark.value ? 'light' : 'dark'
+  try { localStorage.setItem('precision-portfolio-theme', override.value) }
+  catch { /* The current session keeps the chosen theme. */ }
+}
 </script>
 
 <template>
@@ -15,6 +42,10 @@ import Calculator from './features/calculator/Calculator.vue'
       <nav aria-label="页面导航">
         <a href="#projects">项目</a>
         <a href="#about">关于</a>
+        <button type="button" class="theme-button" :aria-label="dark ? '切换到浅色模式' : '切换到深色模式'" @click="toggleTheme">
+          <Sun v-if="dark" :size="17" aria-hidden="true" />
+          <Moon v-else :size="17" aria-hidden="true" />
+        </button>
         <a :href="profile.github" target="_blank" rel="noreferrer" class="nav-github">
           <GitFork :size="17" aria-hidden="true" /> <span>GitHub</span>
         </a>
@@ -27,7 +58,7 @@ import Calculator from './features/calculator/Calculator.vue'
       <div class="hero-copy">
         <p class="education"><GraduationCap :size="18" aria-hidden="true" /> {{ profile.education }}</p>
         <h1 id="hero-title">个人作品集</h1>
-        <p class="hero-intro">我用 Java 和 TypeScript 做项目。试试表达式工作台，看看一道算式如何变成一串可核对的求值步骤。</p>
+        <p class="hero-intro">我关注 Java 后端、接口契约与边界条件。试试表达式工作台，看看一道算式如何变成可以逐步核对的结果。</p>
         <div class="hero-actions">
           <a class="primary-link" href="#calculator">试试计算器 <ArrowDown :size="17" aria-hidden="true" /></a>
           <a class="plain-link" href="#projects">浏览项目 <ArrowUpRight :size="17" aria-hidden="true" /></a>
