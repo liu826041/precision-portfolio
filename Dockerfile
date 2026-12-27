@@ -12,7 +12,7 @@ WORKDIR /repo
 COPY pom.xml .
 COPY src/ src/
 COPY contracts/ contracts/
-COPY --from=frontend /repo/frontend/dist/ src/main/resources/static/
+COPY --from=frontend /repo/frontend/dist/ frontend/dist/
 RUN mvn -B verify
 
 FROM eclipse-temurin:25-jre

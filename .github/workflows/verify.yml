@@ -27,9 +27,10 @@ jobs:
       - run: npm --prefix frontend ci
       - run: npm --prefix frontend test
       - run: npm --prefix frontend run build
-      - run: mkdir -p src/main/resources/static && cp -r frontend/dist/. src/main/resources/static/
       - run: mvn -B verify
       - run: node scripts/smoke-test.mjs
+      - run: npm --prefix frontend exec -- playwright install --with-deps --only-shell chromium
+      - run: npm --prefix frontend run test:e2e
 
   container:
     runs-on: ubuntu-latest

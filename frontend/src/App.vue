@@ -18,6 +18,8 @@ function savedTheme() {
   return null
 }
 const override = ref(savedTheme())
+const repository = 'https://github.com/liu826041/precision-portfolio'
+const javaEvidence = import.meta.env.BASE_URL + 'evidence/java-calculation.png'
 const dark = computed(() => override.value ? override.value === 'dark' : systemDark.value)
 watch(dark, enabled => {
   document.documentElement.dataset.theme = enabled ? 'dark' : 'light'
@@ -83,6 +85,21 @@ function toggleTheme() {
         <Layers3 :size="22" aria-hidden="true" />
       </div>
       <div class="projects">
+        <article class="project calculator-project">
+          <div class="project-meta"><span>Java · TypeScript</span></div>
+          <h3>精度实验室</h3>
+          <p>用独立的 Java 和 TypeScript 解析器求值，对照结果、操作数和每一步计算。Java 不可用时，浏览器接管计算。</p>
+          <div class="project-links">
+            <a :href="repository">源代码 <ArrowUpRight :size="16" aria-hidden="true" /></a>
+            <a :href="repository + '/blob/main/docs/architecture.md'">架构与测试 <ArrowUpRight :size="16" aria-hidden="true" /></a>
+            <a :href="repository + '/blob/main/src/main/resources/static/api/openapi.yaml'">OpenAPI <ArrowUpRight :size="16" aria-hidden="true" /></a>
+          </div>
+          <details class="project-evidence">
+            <summary>查看本地 Java 实测截图</summary>
+            <img :src="javaEvidence" width="552" height="882" loading="lazy"
+              alt="本地 Spring Boot 返回计算结果 3，页面显示与浏览器核对一致、服务端求值耗时和请求编号。">
+          </details>
+        </article>
         <article v-for="project in projects" :key="project.name" class="project">
           <div class="project-meta"><span>{{ project.field }}</span><span>{{ project.status }}</span></div>
           <h3>{{ project.name }}</h3>

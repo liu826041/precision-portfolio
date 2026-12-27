@@ -1,10 +1,12 @@
 # 精度实验室 · 软件工程作品集
 
-[在线试用](https://liu826041.github.io/precision-portfolio/) · [接口文档](docs/api.md) · [架构与取舍](docs/architecture.md)
+[在线试用](https://liu826041.github.io/precision-portfolio/) · [接口文档](docs/api.md) · [架构与取舍](docs/architecture.md) · [面试演示](docs/interview.md)
 
 [![验证和发布状态](https://github.com/liu826041/precision-portfolio/actions/workflows/verify.yml/badge.svg)](https://github.com/liu826041/precision-portfolio/actions/workflows/verify.yml)
 
 输入 `sqrt(2) + pct(25)` 可以看到每个函数和运算符的求值结果。全栈版默认使用 Java 计算，页面显示与浏览器引擎的核对结果和每次 Java 求值耗时。Java 请求失败时，浏览器继续计算，并提供重试入口。
+
+多步算式可以逐步回放。按 Enter 保存计算，历史中可以恢复算式和舍入设置，或导出最近 12 条记录为 CSV 和 JSON。JSON 保留原始字符串，CSV 会为可能被电子表格当作公式的字段添加文本前缀。
 
 ```mermaid
 flowchart LR
@@ -26,6 +28,10 @@ flowchart LR
 | Docker Compose 全栈 | Java 优先，超时或不可用时切到浏览器 |
 | 配置 Java HTTPS 地址的 Pages | Java 优先，连接故障时切到浏览器 |
 
+本地 Spring Boot 实测。图中的求值耗时和请求编号来自实际的同源 HTTP 响应。
+
+<img src="frontend/public/evidence/java-calculation.png" width="550" alt="Java 结果为 3，与浏览器核对一致，页面显示实际求值耗时和请求编号。">
+
 ## 全栈运行
 
 在仓库根目录执行，打开 `http://127.0.0.1:8080`。
@@ -46,7 +52,7 @@ curl http://127.0.0.1:8080/api/calc/evaluate \
 
 ## 本地开发与测试
 
-打开两个终端，均在仓库根目录运行。使用 JDK 25、Maven 和 Node.js 24。
+打开两个终端，均在仓库根目录运行。使用 [JDK 25 LTS](https://www.oracle.com/java/technologies/java-se-support-roadmap.html)、Maven 和 Node.js 24。
 
 ```sh
 mvn spring-boot:run
@@ -62,10 +68,15 @@ Vite 开发服务代理 `/api` 到本机的 Spring Boot。Windows 可用 `mvn.cm
 ```sh
 npm --prefix frontend test
 npm --prefix frontend run build
-mvn -B verify
+mvn -B clean verify
+node scripts/smoke-test.mjs
+npm --prefix frontend exec -- playwright install --only-shell chromium
+npm --prefix frontend run test:e2e
 ```
 
-浏览器和 Java 均使用 [共享契约](contracts/calculation-cases.json) 测试表达式。GitHub Actions 同时运行 TypeScript、JUnit、打包后 API 测试，以及 Nginx 容器的静态文件、健康检查、跨域和限流测试。公开站点只在验证通过后部署。
+Maven 将构建后的前端静态文件和 Java API 打进同一个 JAR。TypeScript 和 Java 各跑 51 项测试，共用 [表达式契约](contracts/calculation-cases.json)。Playwright 用真实的 Spring Boot 服务验证分享链接、历史导出、回放和 Java 断线恢复，另用固定种子生成 96 条算式比较两端结果和全部步骤。GitHub Actions 同时运行 HTTP 冒烟测试与 Nginx 容器验证，验证通过后发布 Pages。
+
+2026 年 12 月 27 日通过 Lighthouse 13.9.1 的默认移动端配置对 Pages 生产构建做了一次本地审计。性能、无障碍、最佳实践、SEO 四项均为 100 分。
 
 ## 将 Pages 接到线上 Java
 
