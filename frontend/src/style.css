@@ -116,7 +116,12 @@ h1 { margin-bottom: 22px; font-size: clamp(2.6rem, 5.15vw, 4.55rem); line-height
 .history-item:hover { background: var(--lavender); }
 .history-item span, .history-item strong { min-width: 0; }
 .history-item strong { max-width: 45%; }
-.clear-history { margin: 8px 0 0; color: var(--indigo); background: transparent; border: 0; padding: 4px; font-size: .76rem; }
+.trace-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 7px; color: var(--muted); font-size: .77rem; }
+.trace-actions button { min-height: 30px; padding: 3px 7px; border: 1px solid var(--line); border-radius: 6px; color: var(--indigo); background: var(--paper); }
+.trace-actions button:hover:not([aria-disabled="true"]) { background: var(--lavender); }
+.trace-actions button[aria-disabled="true"] { color: var(--muted); cursor: default; }
+.steps li[aria-current="step"] { background: var(--lavender); border-radius: 5px; }
+.rounding-note { margin: 6px 0 0; color: var(--muted); font-size: .77rem; overflow-wrap: anywhere; }
 .static-note summary { width: fit-content; cursor: pointer; }
 .static-note summary svg { vertical-align: middle; }
 .static-note p { margin: 4px 0 0; }
@@ -133,6 +138,11 @@ h1 { margin-bottom: 22px; font-size: clamp(2.6rem, 5.15vw, 4.55rem); line-height
 .project .question { color: var(--ink); }
 .project a, .about-section a { color: var(--indigo); font-size: .88rem; }
 .project a:hover, .about-section a:hover { text-decoration: underline; }
+.calculator-project { grid-column: 1 / -1; }
+.project-links { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.project-evidence { margin-top: 12px; color: var(--muted); font-size: .88rem; }
+.project-evidence summary { cursor: pointer; }
+.project-evidence img { display: block; max-width: 100%; height: auto; margin-top: 12px; border: 1px solid var(--line); border-radius: 10px; }
 .about-section { border-top: 1px solid var(--line); padding: 32px 0 50px; }
 .about-section p { max-width: 40em; }
 .about-section a + a { margin-left: 14px; }

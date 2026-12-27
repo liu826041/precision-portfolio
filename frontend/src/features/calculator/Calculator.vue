@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { ArrowRight, Check, ChevronDown, Clipboard, Delete, FlaskConical, History, Link2, ListTree, RotateCw } from '@lucide/vue'
 import { evaluate, ExpressionError, type Evaluation, type ResultFormat, type Rounding } from './engine'
+import { exportHistory, type HistoryItem } from './history-export'
 import { calculateInJava, javaAvailable, type JavaEvaluation } from './java-api'
 
 const defaults = '(0.1 + 0.2) × 10'
@@ -35,7 +36,6 @@ const errors: Record<string, string> = {
   SCALE_LIMIT: '小数位数必须是 0 到 34 之间的整数。',
 }
 
-type HistoryItem = { expression: string; result: string; format?: ResultFormat }
 type EngineMode = 'java' | 'browser'
 type EngineState = 'browser' | 'pending' | 'java' | 'fallback' | 'java-error'
 const storageKey = 'precision-portfolio-history-v1'
@@ -68,6 +68,8 @@ const expression = ref((shared ?? defaults).slice(0, 256))
 const history = ref(readHistory())
 const input = ref<HTMLInputElement | null>(null)
 const tab = ref<'steps' | 'history'>('steps')
+const replay = ref<number | null>(null)
+const stepList = ref<HTMLOListElement | null>(null)
 const submitted = ref(shared !== null)
 const notice = ref('')
 const scale = ref(parseScale(query.get('scale'))?.toString() ?? '')
@@ -92,6 +94,12 @@ const preview = computed<{ value?: Evaluation; error?: ExpressionError }>(() => 
   }
 })
 const result = computed(() => remoteError.value ? undefined : remote.value ?? preview.value.value)
+const steps = computed(() => result.value?.steps ?? [])
+const visibleSteps = computed(() => replay.value === null ? steps.value : steps.value.slice(0, replay.value))
+const beforeRounding = computed(() => {
+  const last = steps.value.at(-1)?.result
+  return format.value && last !== result.value?.result ? last : undefined
+})
 const errorMessage = computed(() => {
   if (!submitted.value) return ''
   const error = remoteError.value ?? preview.value.error
@@ -123,6 +131,11 @@ watch([expression, format], () => {
   submitted.value = false
   notice.value = ''
   saveOnCompletion = false
+})
+
+watch([expression, format, mode, tab], () => { replay.value = null })
+watch(() => steps.value.length, length => {
+  if (replay.value !== null && (length === 0 || replay.value > length)) replay.value = null
 })
 
 watch([expression, format, mode, retry], ([next, output, engine], _old, onCleanup) => {
@@ -196,6 +209,23 @@ async function restore(item: HistoryItem) {
   scale.value = item.format?.scale.toString() ?? ''
   rounding.value = item.format?.rounding ?? 'HALF_EVEN'
   await load(item.expression)
+}
+
+async function moveReplay(position: number) {
+  replay.value = position
+  await nextTick()
+  if (stepList.value) stepList.value.scrollTop = position < 2 ? 0 : stepList.value.scrollHeight
+}
+
+function downloadHistory(fileFormat: 'csv' | 'json') {
+  if (!history.value.length) return
+  const url = URL.createObjectURL(exportHistory(history.value, fileFormat))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = 'precision-history.' + fileFormat
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  notice.value = '已导出 ' + fileFormat.toUpperCase() + ' 历史记录。'
 }
 
 async function load(value: string) {
@@ -335,13 +365,24 @@ async function copy(kind: 'result' | 'link' | 'steps') {
           <button type="button" :aria-pressed="tab === 'steps'" @click="tab = 'steps'"><ListTree :size="16" aria-hidden="true" /> 求值步骤</button>
           <button type="button" :aria-pressed="tab === 'history'" @click="tab = 'history'"><History :size="16" aria-hidden="true" /> 历史<span v-if="history.length"> {{ history.length }}</span></button>
         </div>
-        <button v-if="tab === 'steps' && result?.steps.length" type="button" class="verify" @click="copy('steps')">
+        <button v-if="tab === 'steps' && steps.length" type="button" class="verify" @click="copy('steps')">
           <Clipboard :size="14" aria-hidden="true" /> 复制步骤
         </button>
       </div>
 
-      <ol v-if="tab === 'steps' && result?.steps.length" class="steps">
-        <li v-for="(step, index) in result.steps" :key="index" :data-operator="step.operator">
+      <div v-if="tab === 'steps' && steps.length > 1" class="trace-actions" role="group" aria-label="步骤回放">
+        <button type="button" @click="replay === null ? moveReplay(1) : replay = null">
+          {{ replay === null ? '逐步回放' : '查看全部' }}
+        </button>
+        <template v-if="replay !== null">
+          <button type="button" :aria-disabled="replay <= 1" @click="replay > 1 && moveReplay(replay - 1)">上一步</button>
+          <span role="status">第 {{ replay }} / {{ steps.length }} 步</span>
+          <button type="button" :aria-disabled="replay >= steps.length" @click="replay < steps.length && moveReplay(replay + 1)">下一步</button>
+        </template>
+      </div>
+      <ol v-if="tab === 'steps' && steps.length" ref="stepList" class="steps" aria-label="计算过程">
+        <li v-for="(step, index) in visibleSteps" :key="index" :data-operator="step.operator"
+          :aria-current="replay === index + 1 ? 'step' : undefined">
           <span class="step-number">{{ index + 1 }}</span><span>{{ step.operation }}</span><strong>= {{ step.result }}</strong>
         </li>
       </ol>
@@ -352,9 +393,16 @@ async function copy(kind: 'result' | 'link' | 'steps') {
           <button v-for="(item, index) in history" :key="index" type="button" class="history-item" @click="restore(item)">
             <span>{{ item.expression }}</span><strong>{{ item.result }}</strong>
           </button>
-          <button type="button" class="clear-history" @click="history = []; notice = '历史已清空。'">清空历史</button>
+          <div class="trace-actions" role="group" aria-label="历史操作">
+            <button type="button" @click="downloadHistory('csv')">导出 CSV</button>
+            <button type="button" @click="downloadHistory('json')">导出 JSON</button>
+            <button type="button" @click="history = []; notice = '历史已清空。'">清空历史</button>
+          </div>
         </template>
       </div>
+      <p v-if="tab === 'steps' && beforeRounding && visibleSteps.length === steps.length" class="rounding-note">
+        结果舍入 · {{ beforeRounding }} → {{ result?.result }}
+      </p>
       <details v-if="remote" class="static-note request-details">
         <summary><ChevronDown :size="14" aria-hidden="true" /> {{ agreement || 'Java 计算详情' }}</summary>
         <dl>
